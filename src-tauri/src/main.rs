@@ -1,5 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod bridge;
+#[cfg(windows)]
+mod pipe;
+
+#[cfg(windows)]
+use bridge::{Bridge, Envelope, Reply};
+#[cfg(windows)]
+use std::sync::Arc;
+#[cfg(windows)]
+use tauri::ipc::Channel;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem},
     Manager,
@@ -34,8 +45,33 @@ fn show_window_menu(
         .map_err(|error| error.to_string())
 }
 
+#[cfg(windows)]
+#[tauri::command]
+fn connect_pipe(state: tauri::State<Arc<Bridge>>, channel: Channel<Envelope>) {
+    state.connect(channel);
+}
+
+#[cfg(windows)]
+#[tauri::command]
+fn complete_pipe_request(
+    state: tauri::State<Arc<Bridge>>,
+    id: u64,
+    reply: Reply,
+) -> Result<(), String> {
+    state.complete(id, reply)
+}
+
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        show_window_menu,
+        connect_pipe,
+        complete_pipe_request
+    ]);
+    #[cfg(not(windows))]
+    let builder = builder.invoke_handler(tauri::generate_handler![show_window_menu]);
+    builder
         .setup(|app| {
             #[cfg(windows)]
             for config in &app.config().app.windows {
@@ -73,12 +109,19 @@ fn main() {
                 always_on_top,
                 sound,
             });
+            #[cfg(windows)]
+            {
+                let bridge = Arc::new(Bridge::default());
+                app.manage(bridge.clone());
+                if let Err(error) = pipe::start(bridge) {
+                    eprintln!("名前付きパイプを開けませんでした: {error}");
+                }
+            }
             if let Some(window) = app.get_webview_window("main") {
                 window.show()?;
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![show_window_menu])
         .on_menu_event(|app, event| {
             if event.id().as_ref() == "toggle-sound" {
                 if let Some(window) = app.get_webview_window("main") {

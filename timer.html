@@ -174,24 +174,39 @@
   const taskList = document.querySelector('#task-list');
   const saveStatus = document.querySelector('#save-status');
   const storageKey = 'focus-timer.tasks.v1';
+  const newTaskId = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), part => part.toString(16)).join('-');
+  const makeTask = text => ({id: newTaskId(), text, done: false});
   let tasks = [];
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
     if (Array.isArray(saved)) {
-      tasks = saved.filter(task => task && typeof task.text === 'string' && typeof task.done === 'boolean');
+      const ids = new Set();
+      let migrated = false;
+      tasks = saved.filter(task => task && typeof task.text === 'string' && typeof task.done === 'boolean')
+        .map(({id, text, done}) => {
+          if (typeof id !== 'string' || !id || ids.has(id)) {
+            id = newTaskId();
+            migrated = true;
+          }
+          ids.add(id);
+          return {id, text, done};
+        });
+      if (migrated) saveTasks();
     }
   } catch {
     saveStatus.hidden = false;
     saveStatus.textContent = '保存済みタスクを読み込めませんでした。';
   }
 
-  function saveTasks() {
+  function saveTasks(next = tasks) {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(tasks));
+      localStorage.setItem(storageKey, JSON.stringify(next));
       saveStatus.hidden = true;
+      return true;
     } catch {
       saveStatus.hidden = false;
       saveStatus.textContent = '保存できません。この画面を閉じると変更が失われます。';
+      return false;
     }
   }
 
@@ -340,7 +355,7 @@
     event.preventDefault();
     const text = taskInput.value.trim();
     if (!text) return;
-    tasks.push({text, done: false});
+    tasks.push(makeTask(text));
     saveTasks();
     renderTasks();
     taskInput.value = '';
@@ -383,7 +398,7 @@
   }
   function resetTimer() {
     minutesInput.setCustomValidity('');
-    if (!minutesInput.reportValidity()) return;
+    if (!minutesInput.reportValidity()) return false;
     running = false;
     remaining = configuredDuration();
     deadline = 0;
@@ -391,6 +406,7 @@
     idleSince = Date.now();
     lastReminderSound = -Infinity;
     render();
+    return true;
   }
   window.addEventListener('reset-timer', resetTimer);
   function updateDuration() {
@@ -401,26 +417,139 @@
     render();
   }
   minutesInput.addEventListener('change', updateDuration);
-  toggleButton.addEventListener('click', () => {
-    if (running) {
-      remaining = Math.max(0, deadline - Date.now());
-      running = false;
-      idleSince = Date.now();
-      render();
-      return;
-    }
+  function stopTimer() {
+    if (!running) return;
+    remaining = Math.max(0, deadline - Date.now());
+    running = false;
+    idleSince = Date.now();
+    render();
+  }
+
+  function startTimer() {
+    if (running) return true;
     enableAudio();
     minutesInput.setCustomValidity(configuredDuration() > 0 ? '' : '1分以上を指定してください。');
-    if (!minutesInput.reportValidity()) return;
+    if (!minutesInput.reportValidity()) return false;
     if (finished || remaining <= 0) remaining = configuredDuration();
     deadline = Date.now() + remaining;
     running = true;
     lastReminderSound = -Infinity;
     finished = false;
     render();
+    return true;
+  }
+
+  toggleButton.addEventListener('click', () => {
+    if (running) stopTimer();
+    else startTimer();
   });
   document.addEventListener('visibilitychange', render);
   setInterval(render, 200);
   render();
+
+  function pipeTaskText(text) {
+    const value = text.trim();
+    if (!value || value.length > 500) throw Error('タスク名は 1〜500 文字で指定してください');
+    return value;
+  }
+
+  function editTasks(operation) {
+    document.querySelector('.task-edit-input')?.blur();
+    const next = tasks.map(task => ({...task}));
+    const result = operation(next);
+    if (!saveTasks(next)) {
+      saveStatus.textContent = '外部からのタスク変更を保存できませんでした。';
+      throw Error(saveStatus.textContent);
+    }
+    tasks = next;
+    draggedTask = null;
+    renderTasks();
+    return result;
+  }
+
+  function taskIndex(list, id) {
+    const index = list.findIndex(task => task.id === id);
+    if (index < 0) throw Error('タスクが見つかりません');
+    return index;
+  }
+
+  function runPipeOperation(request) {
+    switch (request.op) {
+      case 'timer_get':
+        render();
+        return {
+          state: running ? 'running' : finished ? 'finished' : 'stopped',
+          remainingMs: remaining,
+          configuredMinutes: minutesInput.validity.valid ? minutesInput.valueAsNumber : null,
+        };
+      case 'timer_set_minutes':
+        render();
+        if (running) throw Error('計時中は設定時間を変更できません');
+        if (request.minutes < 1 || request.minutes > 999) throw Error('分数は 1〜999 で指定してください');
+        minutesInput.value = String(request.minutes);
+        updateDuration();
+        break;
+      case 'timer_start':
+        if (document.activeElement === minutesInput) minutesInput.blur();
+        render();
+        if (!startTimer()) throw Error('設定時間が無効です');
+        break;
+      case 'timer_stop':
+        render();
+        stopTimer();
+        break;
+      case 'timer_reset':
+        if (!resetTimer()) throw Error('設定時間が無効です');
+        break;
+      case 'task_list':
+        return tasks;
+      case 'task_add': {
+        const task = makeTask(pipeTaskText(request.text));
+        return editTasks(next => {
+          next.push(task);
+          return task.id;
+        });
+      }
+      case 'task_update': {
+        if (request.text == null && request.done == null) throw Error('text または done を指定してください');
+        const text = request.text == null ? undefined : pipeTaskText(request.text);
+        return editTasks(next => {
+          const task = next[taskIndex(next, request.id)];
+          if (text !== undefined) task.text = text;
+          if (request.done != null) task.done = request.done;
+        });
+      }
+      case 'task_move':
+        return editTasks(next => {
+          const from = taskIndex(next, request.id);
+          if (request.beforeId === request.id) return;
+          const [task] = next.splice(from, 1);
+          const to = request.beforeId == null ? next.length : taskIndex(next, request.beforeId);
+          next.splice(to, 0, task);
+        });
+      case 'task_remove':
+        return editTasks(next => {
+          next.splice(taskIndex(next, request.id), 1);
+        });
+      default:
+        throw Error('未対応の操作です');
+    }
+  }
+
+  const desktop = window.__TAURI__?.core;
+  if (desktop && navigator.userAgent.includes('Windows')) {
+    const channel = new desktop.Channel();
+    channel.onmessage = ({id, deadline: expires, request}) => {
+      let reply;
+      try {
+        if (Date.now() > expires) throw Error('操作の有効期限が切れています');
+        reply = {ok: true, result: runPipeOperation(request) ?? null};
+      } catch (error) {
+        reply = {ok: false, error: error.message};
+      }
+      desktop.invoke('complete_pipe_request', {id, reply}).catch(console.error);
+    };
+    desktop.invoke('connect_pipe', {channel}).catch(console.error);
+  }
 </script>
 </html>

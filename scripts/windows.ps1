@@ -17,6 +17,10 @@ foreach ($name in @('Cargo.toml', 'Cargo.lock', 'build.rs', 'tauri.conf.json')) 
 }
 Copy-Item "$projectRoot\src-tauri\src\*" "$buildRoot\src-tauri\src" -Force
 Copy-Item "$projectRoot\src-tauri\icons\*" "$buildRoot\src-tauri\icons" -Force
+foreach ($name in @('capabilities', 'permissions')) {
+    New-Item -ItemType Directory -Force -Path "$buildRoot\src-tauri\$name" | Out-Null
+    Copy-Item "$projectRoot\src-tauri\$name\*" "$buildRoot\src-tauri\$name" -Force
+}
 
 Push-Location $buildRoot
 try {
