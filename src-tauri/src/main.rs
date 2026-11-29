@@ -37,6 +37,18 @@ fn show_window_menu(
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
+            #[cfg(windows)]
+            for config in &app.config().app.windows {
+                if let Some(window) = app.get_webview_window(&config.label) {
+                    // Windows が初期配置を決めた後、実際のディスプレイの DPI でサイズを計算する。
+                    let logical_size = tauri::LogicalSize::new(config.width, config.height);
+                    let physical_size = logical_size.to_physical::<u32>(window.scale_factor()?);
+                    if window.inner_size()? != physical_size {
+                        window.set_size(physical_size)?;
+                    }
+                }
+            }
+
             let always_on_top = CheckMenuItem::with_id(
                 app,
                 "always-on-top",
@@ -61,6 +73,9 @@ fn main() {
                 always_on_top,
                 sound,
             });
+            if let Some(window) = app.get_webview_window("main") {
+                window.show()?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![show_window_menu])

@@ -13,8 +13,9 @@
       {
         "label": "main",
         "title": "タイマー",
+        "visible": false,
         "dragDropEnabled": false,
-        "width": 280,
+        "width": 240,
         "height": 320,
         "minWidth": 240,
         "minHeight": 280,
